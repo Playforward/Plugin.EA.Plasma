@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using Plugin.EA.DirtySdk;
 using Plugin.EA.DirtySdk.ProtoSsl;
+using Plugin.EA.Plasma.Accounts;
 using Plugin.EA.Plasma.Fesl;
 using Plugin.EA.Plasma.Packet;
 using Plugin.EA.Plasma.Theater;
@@ -16,7 +17,7 @@ namespace Plugin.EA.Plasma;
 /// session id. Theater games are shared per title, so a game one connection
 /// hosts is visible to the connections that list and join it.
 /// </summary>
-public sealed class PlasmaConnections(string publicHost)
+public sealed class PlasmaConnections(string publicHost, PlasmaAccountStore accounts)
 {
     private readonly ConcurrentDictionary<Guid, Connection> _connections = new();
     private readonly ConcurrentDictionary<int, Binding> _ports = new();
@@ -37,7 +38,7 @@ public sealed class PlasmaConnections(string publicHost)
             return;
 
         Connection connection = _connections.GetOrAdd(session.Id, _ =>
-            Connection.Create(binding, publicHost, _gamesByTitle[binding.Title.Descriptor.TitleId], session));
+            Connection.Create(binding, publicHost, accounts, _gamesByTitle[binding.Title.Descriptor.TitleId], session));
 
         foreach (byte[] reply in connection.Receive(data))
             session.SendAsync(reply);
@@ -58,14 +59,14 @@ public sealed class PlasmaConnections(string publicHost)
         private readonly FeslComponent? _fesl;
         private readonly TheaterComponent? _theater;
 
-        private Connection(Binding binding, string publicHost, TheaterGames games, CoreUnsecureSession session)
+        private Connection(Binding binding, string publicHost, PlasmaAccountStore accounts, TheaterGames games, CoreUnsecureSession session)
         {
             _publicHost = publicHost;
             switch (binding.Component)
             {
                 case PlasmaComponents.Fesl:
                     _tls = new ProtoSslConnection(DirtySdkRuntime.CertificateFor!($"{binding.Title.Sku}.fesl.ea.com"));
-                    _fesl = new FeslComponent(binding.Title);
+                    _fesl = new FeslComponent(binding.Title, accounts);
                     break;
                 case PlasmaComponents.Theater:
                     _theater = new TheaterComponent(binding.Title, games, publicHost)
@@ -79,8 +80,8 @@ public sealed class PlasmaConnections(string publicHost)
             }
         }
 
-        public static Connection Create(Binding binding, string publicHost, TheaterGames games, CoreUnsecureSession session) =>
-            new(binding, publicHost, games, session);
+        public static Connection Create(Binding binding, string publicHost, PlasmaAccountStore accounts, TheaterGames games, CoreUnsecureSession session) =>
+            new(binding, publicHost, accounts, games, session);
 
         public IEnumerable<byte[]> Receive(ReadOnlySpan<byte> data) =>
             _tls is not null ? ReceiveSecure(data) : ReceivePlain(data);

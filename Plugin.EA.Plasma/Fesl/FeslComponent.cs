@@ -1,6 +1,8 @@
 using Plugin.EA.DirtySdk;
 using Plugin.EA.DirtySdk.Accounts;
+using Plugin.EA.Plasma.Accounts;
 using Plugin.EA.Plasma.Packet;
+using System.Globalization;
 
 namespace Plugin.EA.Plasma.Fesl;
 
@@ -10,10 +12,14 @@ namespace Plugin.EA.Plasma.Fesl;
 /// Transactions are named by the <c>TXN</c> field; the reply keeps the request's
 /// packet type (<c>fsys</c>/<c>acct</c>/<c>rank</c>/<c>pres</c>/…) and id. Field
 /// names are grounded in the BC2 EBOOT; values come from the session and title
-/// data, never hard-coded per scenario. Tags: [S] EBOOT string, [guess].
+/// data, never hard-coded per scenario. Tags: [S] EBOOT string, [A] what two
+/// community servers for the same protocol agree on, [guess].
 /// </summary>
-public sealed class FeslComponent(EaPlasmaTitle title)
+public sealed class FeslComponent(EaPlasmaTitle title, PlasmaAccountStore accounts)
 {
+    /// <summary>More keys in one request than any game asks for.</summary>
+    private const int MaxKeys = 2000;
+
     private readonly EaPlasmaTitle _title = title;
 
     /// <summary>The session, once login has created one. Theater reuses it via the login key.</summary>
@@ -35,6 +41,7 @@ public sealed class FeslComponent(EaPlasmaTitle title)
             "GetTelemetryToken" => [GetTelemetryToken(request, publicHost)],
             "PresenceSubscribe" => [Ack(request)],
             "GetStats" or "GetStatsForOwners" => [GetStats(request)],
+            "UpdateStats" => [UpdateStats(request)],
             "GetAssociations" => [GetAssociations(request)],
             "Goodbye" => Goodbye(request),
             _ => [Ack(request)],
@@ -95,12 +102,9 @@ public sealed class FeslComponent(EaPlasmaTitle title)
 
     private PlasmaPacket Login(PlasmaPacket request)
     {
-        // A full login verifies the PS3 NP ticket in the request; here we map its identity to an account and
-        // open a session so Theater has something to pair with. Ticket verification is the next step.
-        string name = request["name"] ?? request["nuid"] ?? request["consoleId"] ?? "player";
-        EaAccount account = DirtySdkRuntime.Accounts.GetOrCreate(name, origin: "ps3-ticket");
-        if (account.Personas.Count == 0)
-            DirtySdkRuntime.Accounts.AddPersona(account, name);   // PS3 online id doubles as the persona
+        // The NP ticket says who signs in; its signature is not checked. The session is what Theater pairs with.
+        string name = TicketOf(request)?.OnlineId ?? request["name"] ?? request["nuid"] ?? request["consoleId"] ?? "player";
+        EaAccount account = accounts.SignIn(_title.Descriptor.TitleId, name, origin: "ps3-ticket");
         Session = DirtySdkRuntime.Accounts.OpenSession(account, _title.Descriptor.TitleId);
 
         return request.Reply(new Dictionary<string, string>
@@ -111,6 +115,13 @@ public sealed class FeslComponent(EaPlasmaTitle title)
             ["profileId"] = account.Id.ToString(),
             ["userId"] = account.Id.ToString(),
         });
+    }
+
+    /// <summary><c>ticket=$&lt;hex&gt;</c> [A].</summary>
+    private static NpTicket? TicketOf(PlasmaPacket request)
+    {
+        try { return request["ticket"] is { } text ? NpTicket.Parse(Convert.FromHexString(text.AsSpan().TrimStart('$'))) : null; }
+        catch (FormatException) { return null; }
     }
 
     private PlasmaPacket GetPersonas(PlasmaPacket request)
@@ -165,17 +176,46 @@ public sealed class FeslComponent(EaPlasmaTitle title)
 
     private PlasmaPacket GetStats(PlasmaPacket request)
     {
-        // Echo the requested stat keys with zero values until a stats store exists. Keys come from the request.
+        // owner is left out for one's own [A]; owner type 1 is a player, 11 the game as a whole [A], which nobody counts here.
+        // A stat that was never written is 0.
         var fields = new Dictionary<string, string> { ["TXN"] = request.Txn };
-        int count = (int)(ParseLong(request["keys.[]"]) ?? 0);
+        int count = (int)Math.Clamp(ParseLong(request["keys.[]"]) ?? 0, 0, MaxKeys);
+        long owner = ParseLong(request["owner"]) is { } asked and not 0 ? asked : Session?.Account.Id ?? 0;
+        Dictionary<string, double> stats = (ParseLong(request["ownerType"]) ?? 1) == 1 ? accounts.Find(_title.Descriptor.TitleId, owner)?.Stats ?? [] : [];
         fields["stats.[]"] = count.ToString();
         for (int i = 0; i < count; i++)
         {
             string key = request[$"keys.{i}"] ?? "";
             fields[$"stats.{i}.key"] = key;
-            fields[$"stats.{i}.value"] = "0.0";                // [guess] no stats stored yet
+            fields[$"stats.{i}.value"] = stats.GetValueOrDefault(key).ToString("0.0##########", CultureInfo.InvariantCulture);
         }
         return request.Reply(fields);
+    }
+
+    /// <summary>
+    /// <c>u.[]</c> owners, each <c>u.0.o</c> (id), <c>u.0.ot</c> (type) and <c>u.0.s.[]</c> stats, each <c>u.0.s.0.k</c> (key),
+    /// <c>.ut</c> (<see cref="StatUpdateType"/>) and <c>.v</c> (value) [A]. A player's console may only write its own.
+    /// </summary>
+    private PlasmaPacket UpdateStats(PlasmaPacket request)
+    {
+        int owners = (int)Math.Clamp(ParseLong(request["u.[]"]) ?? 0, 0, MaxKeys);
+        for (int o = 0; o < owners; o++)
+        {
+            long owner = ParseLong(request[$"u.{o}.o"]) ?? 0;
+            if (Session is null || (owner != Session.Account.Id && Session.Account.Personas.All(p => p.Id != owner)))
+            {
+                Log.Warning("[ea/fesl] {Title}: {Name} sent stats of {Owner}, who is not them; not kept", _title, Session?.Account.Name ?? "nobody signed in", owner);
+                continue;
+            }
+            List<StatUpdate> updates = [];
+            int count = (int)Math.Clamp(ParseLong(request[$"u.{o}.s.[]"]) ?? 0, 0, MaxKeys);
+            for (int i = 0; i < count; i++)
+                if (request[$"u.{o}.s.{i}.k"] is { } key && double.TryParse(request[$"u.{o}.s.{i}.v"], NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+                    updates.Add(new(key, (StatUpdateType)(ParseLong(request[$"u.{o}.s.{i}.ut"]) ?? 0), value));
+            int taken = accounts.UpdateStats(Session.Account.Id, updates);
+            Log.Information("[ea/fesl] {Title}: {Name} updated {Taken} of {Count} stats", _title, Session.Account.Name, taken, count);
+        }
+        return Ack(request);
     }
 
     private PlasmaPacket GetAssociations(PlasmaPacket request)
@@ -194,7 +234,10 @@ public sealed class FeslComponent(EaPlasmaTitle title)
     private IEnumerable<PlasmaPacket> Goodbye(PlasmaPacket request)
     {
         if (Session is not null)
+        {
             DirtySdkRuntime.Accounts.CloseSession(Session.LoginKey);
+            accounts.Seen(Session.Account.Id);
+        }
         Session = null;
         return [request.Reply(new Dictionary<string, string> { ["TXN"] = "Goodbye" })];
     }

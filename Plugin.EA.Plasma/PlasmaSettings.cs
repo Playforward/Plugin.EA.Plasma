@@ -16,6 +16,9 @@ public sealed class PlasmaSettings
     /// </summary>
     public List<PlasmaListener> Listeners { get; set; } = [];
 
+    /// <summary>Where the players and their stats are kept, relative to the working directory.</summary>
+    public string DataDir { get; set; } = "Data/ea-plasma";
+
     public bool LogTraffic { get; set; } = true;
 
     public IPAddress PublicAddress()

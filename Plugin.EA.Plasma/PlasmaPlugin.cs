@@ -1,4 +1,5 @@
 using Plugin.EA.DirtySdk;
+using Plugin.EA.Plasma.Accounts;
 using ServerShared.Controllers;
 using ServerShared.EventArguments;
 using ServerShared.Plugins;
@@ -20,6 +21,7 @@ public sealed class PlasmaPlugin : ServerPlugin<PlasmaSettings>
     public override string Name => "EaPlasma";
 
     private PlasmaConnections? _connections;
+    private PlasmaAccountStore? _accounts;
 
     public override void Start()
     {
@@ -40,14 +42,15 @@ public sealed class PlasmaPlugin : ServerPlugin<PlasmaSettings>
         }
 
         string host = Config.PublicAddress().ToString();
-        _connections = new PlasmaConnections(host);
+        _accounts = new PlasmaAccountStore(Config.DataDir);
+        _connections = new PlasmaConnections(host, _accounts);
         BindListeners(titles);
 
         CoreUnsecureSession.OnBytesReceived += OnBytes;
         CoreUnsecureSession.OnDisconnectedEvent += OnDisconnected;
 
-        Log.Information("[ea/plasma] serving {Titles}; listeners: {Listeners}",
-            string.Join(", ", titles), string.Join(", ", Config.Listeners.Select(l => $"{l.Component} {l.Port}")));
+        Log.Information("[ea/plasma] serving {Titles} to {Count} known players; listeners: {Listeners}",
+            string.Join(", ", titles), _accounts.Count, string.Join(", ", Config.Listeners.Select(l => $"{l.Component} {l.Port}")));
     }
 
     public override void Stop()
@@ -55,6 +58,8 @@ public sealed class PlasmaPlugin : ServerPlugin<PlasmaSettings>
         CoreUnsecureSession.OnBytesReceived -= OnBytes;
         CoreUnsecureSession.OnDisconnectedEvent -= OnDisconnected;
         _connections = null;
+        _accounts?.Dispose();
+        _accounts = null;
     }
 
     private void BindListeners(List<EaPlasmaTitle> titles)

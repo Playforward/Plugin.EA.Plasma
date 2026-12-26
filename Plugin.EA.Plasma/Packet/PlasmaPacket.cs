@@ -78,7 +78,7 @@ public sealed class PlasmaPacket
         int total = HeaderSize + body.Length;
 
         byte[] packet = new byte[total];
-        Encoding.ASCII.GetBytes(Type.PadRight(4)[..4], packet.AsSpan(0, 4));
+        Encoding.ASCII.GetBytes(Type.PadRight(4).AsSpan(0, 4), packet.AsSpan(0, 4));
         uint word = ((uint)Transmission << 24) | (Id & 0x00ff_ffff);
         BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(4, 4), word);
         BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(8, 4), (uint)total);

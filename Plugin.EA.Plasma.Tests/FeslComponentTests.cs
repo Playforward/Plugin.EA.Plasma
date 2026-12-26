@@ -1,3 +1,4 @@
+using Plugin.EA.Plasma.Accounts;
 using Plugin.EA.Plasma.Fesl;
 using Plugin.EA.Plasma.Packet;
 using ServerShared.Titles;
@@ -26,7 +27,7 @@ public class FeslComponentTests
     [Fact]
     public void Hello_returns_theater_address_from_title()
     {
-        var fesl = new FeslComponent(Title());
+        var fesl = new FeslComponent(Title(), new PlasmaAccountStore(null));
         PlasmaPacket reply = fesl.Handle(Req("fsys", "Hello"), "10.0.0.5").Single();
 
         Assert.Equal("Hello", reply.Txn);
@@ -38,7 +39,7 @@ public class FeslComponentTests
     [Fact]
     public void Login_opens_a_session_and_returns_a_login_key()
     {
-        var fesl = new FeslComponent(Title());
+        var fesl = new FeslComponent(Title(), new PlasmaAccountStore(null));
         PlasmaPacket reply = fesl.Handle(Req("acct", "NuPS3Login", new() { ["name"] = "tester" }), "h").Single();
 
         Assert.NotNull(fesl.Session);
@@ -49,7 +50,7 @@ public class FeslComponentTests
     [Fact]
     public void Login_then_personas_lists_the_online_id_persona()
     {
-        var fesl = new FeslComponent(Title());
+        var fesl = new FeslComponent(Title(), new PlasmaAccountStore(null));
         fesl.Handle(Req("acct", "NuPS3Login", new() { ["name"] = "tester" }), "h").Single();
         PlasmaPacket reply = fesl.Handle(Req("acct", "NuGetPersonas"), "h").Single();
 
@@ -60,7 +61,7 @@ public class FeslComponentTests
     [Fact]
     public void Entitlements_come_from_title_data()
     {
-        var fesl = new FeslComponent(Title());
+        var fesl = new FeslComponent(Title(), new PlasmaAccountStore(null));
         fesl.Handle(Req("acct", "NuPS3Login", new() { ["name"] = "t" }), "h").Single();
         PlasmaPacket reply = fesl.Handle(Req("acct", "NuGetEntitlements"), "h").Single();
 
@@ -72,7 +73,7 @@ public class FeslComponentTests
     [Fact]
     public void GetPingSites_advertises_the_server_as_a_site()
     {
-        var fesl = new FeslComponent(Title());
+        var fesl = new FeslComponent(Title(), new PlasmaAccountStore(null));
         PlasmaPacket reply = fesl.Handle(Req("fsys", "GetPingSites"), "10.0.0.5").Single();
 
         Assert.Equal("1", reply["pingSite.[]"]);
